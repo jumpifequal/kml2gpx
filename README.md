@@ -1,6 +1,24 @@
 # KML/KMZ to GPX
 
-Standalone external C++ converter for Google Earth KML and KMZ files.
+Version 1.2 converts Google Earth KML and KMZ files to GPX on Windows x64. Extract the executable from the distribution archive and run it from PowerShell. No installation is required.
+
+```powershell
+.\kml2gpx.exe --version
+.\kml2gpx.exe "C:\Maps\My route.kmz" "C:\Maps\My route.gpx" --do-not-fetch-elevation
+```
+
+The second command keeps the conversion offline. By default, the converter sends coordinates with missing elevations to OpenTopoData. Use a new output filename to keep an existing GPX file.
+
+## Use with GPXLister
+
+GPXLister 2.9.0 includes this converter. To upgrade an older copy, close Lister and place `kml2gpx.exe` beside the WLX plugin. To disable online elevation lookup for KML and KMZ, set the following values in the existing `[GPXLister]` section of `GPXLister.ini`.
+
+```ini
+kmlConverter=kml2gpx.exe
+kmlArgs={input} {output} --do-not-fetch-elevation
+```
+
+## Command line
 
 The program follows the same simple positional command-line shape used by the other GPX conversion utilities:
 
@@ -10,21 +28,21 @@ kml2gpx.exe <input.kml|input.kmz> [output.gpx] [options]
 
 If `[output.gpx]` is omitted, the output path is derived from the input path by replacing the extension with `.gpx`.
 
-## Build
+## Build from source
 
 Open and build:
 
 ```text
-Kml2Gpx\Kml2Gpx.sln
+Kml2Gpx.sln
 ```
 
 Release x64 output:
 
 ```text
-Kml2Gpx\x64\Release\kml2gpx.exe
+x64\Release\kml2gpx.exe
 ```
 
-TinyXML2 is vendored in `Kml2Gpx\third_party\tinyxml2`, so no vcpkg setup is required.
+TinyXML2 is vendored in `third_party\tinyxml2`, so no vcpkg setup is required.
 
 ## Usage
 
@@ -54,8 +72,8 @@ Use `--do-not-fetch-elevation` to disable network elevation lookup. Use `--force
 Multiple datasets can be specified as a comma-separated list:
 
 ```powershell
-Kml2Gpx\x64\Release\kml2gpx.exe route.kml --elevation-dataset srtm30m,eudem25m
-Kml2Gpx\x64\Release\kml2gpx.exe route.kml --force --elevation-dataset eudem25m
+x64\Release\kml2gpx.exe route.kml --elevation-dataset srtm30m,eudem25m
+x64\Release\kml2gpx.exe route.kml --force --elevation-dataset eudem25m
 ```
 
 | Dataset     | Description                                                                               | Coverage                                      |
@@ -81,6 +99,7 @@ Supported source structures:
 - `Placemark`
 - `Point`
 - `LineString`
+- `Polygon` (one closed track per outer or inner boundary)
 - `MultiGeometry` containing supported geometries
 - `gx:Track`
 
@@ -95,7 +114,7 @@ Coordinate formats:
 | ------------------------------------- | ---------------------------------------------- |
 | `Point`                               | `wpt`                                          |
 | `LineString`                          | `trk` with one `trkseg`                        |
-| each KML `LineString`                 | separate GPX `trk`                             |
+| `Polygon` outer and inner rings         | one closed `trk` per boundary, without fill    |
 | `gx:Track`                            | `trk` with timed `trkpt` entries               |
 | altitude                              | `ele`                                          |
 | `name`                                | `name`                                         |
@@ -106,16 +125,14 @@ Coordinate formats:
 
 Plain `LineString` data usually has no per-point time. In that case the converter preserves track and elevation, but cannot derive speed or time.
 
-# 
 
 ## Limitations
 
 Not currently converted:
 
-- `Polygon`
 - styles and icons
 - folders as GPX groups
 - embedded resources from KMZ archives
 - speed/time for untimed `LineString` coordinates
 
-Malformed coordinate data fails with a clear `[kml]` error and a non-zero exit code.
+Input and output paths support Unicode. Points with missing or blank coordinates are skipped. Malformed nonempty coordinate data fails with a clear `[kml]` error and a non-zero exit code.

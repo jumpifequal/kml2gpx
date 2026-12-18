@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2 - 2026-12-18
+
+- Support Unicode paths for source files and GPX output.
+- Skip empty Point elements while reporting malformed coordinates as conversion errors.
+- Convert polygon outlines, including inner rings, to individual closed GPX tracks.
+- Bundle the same converter with GPXLister 2.9.0 for [issue #2](https://github.com/jumpifequal/TotalCommander-GPXLister/issues/2).
+
 v1.1
 
 - add: support `.kmz` input files by extracting the contained KML and converting it to GPX

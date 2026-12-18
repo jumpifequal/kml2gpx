@@ -329,14 +329,15 @@ static std::wstring WidenAscii(const std::string& s) {
     return std::wstring(s.begin(), s.end());
 }
 
-static std::wstring WidenWindowsPath(const std::string& s) {
+static std::wstring WidenWindowsPath(const std::string& s, UINT codePage = CP_ACP) {
     if (s.empty()) return std::wstring();
-    const int needed = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
+    const int needed = MultiByteToWideChar(codePage, 0, s.c_str(), -1, nullptr, 0);
     if (needed <= 0) return WidenAscii(s);
 
     std::wstring out;
-    out.resize(static_cast<size_t>(needed - 1));
-    MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, &out[0], needed);
+    out.resize(static_cast<size_t>(needed));
+    MultiByteToWideChar(codePage, 0, s.c_str(), -1, &out[0], needed);
+    out.pop_back();
     return out;
 }
 
@@ -360,7 +361,7 @@ static std::string BuildElevationLocationsQuery(const std::vector<ElevationTarge
 static bool HttpGetWinHttp(const std::string& pathAndQuery, std::string& response) {
     response.clear();
 
-    HINTERNET session = WinHttpOpen(L"kml2gpx/1.1",
+    HINTERNET session = WinHttpOpen(L"kml2gpx/1.2",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -612,6 +613,8 @@ static void ConvertPlacemark(const tinyxml2::XMLElement* placemark, ConversionRe
     FindDescendantsLocal(placemark, "Track", gxTracks);
 
     for (const tinyxml2::XMLElement* point : points) {
+        if (ElementText(FirstChildLocal(point, "coordinates")).find_first_not_of(" \t\r\n") == std::string::npos)
+            continue;
         const std::vector<Coordinate> coords = ParseGeometryCoordinates(point);
         if (coords.size() != 1) {
             throw std::runtime_error("[kml] Point geometry must contain exactly one coordinate");
@@ -636,6 +639,28 @@ static void ConvertPlacemark(const tinyxml2::XMLElement* placemark, ConversionRe
         out.tracks.push_back(trk);
     }
 
+    // GPX has no polygon primitive. Keep each boundary separate, including holes.
+    std::vector<const tinyxml2::XMLElement*> polygons;
+    FindDescendantsLocal(placemark, "Polygon", polygons);
+    for (const auto* polygon : polygons) {
+        std::vector<const tinyxml2::XMLElement*> rings;
+        FindDescendantsLocal(polygon, "LinearRing", rings);
+        for (const auto* ring : rings) {
+            Track boundary;
+            boundary.name = name;
+            boundary.desc = desc;
+            auto& pts = boundary.points;
+            pts = ParseGeometryCoordinates(ring);
+            if (pts.size() < 3)
+                throw std::runtime_error("[kml] Polygon boundary needs at least three coordinates");
+            if (pts.front().lon != pts.back().lon || pts.front().lat != pts.back().lat)
+                pts.push_back(pts.front());
+            if (pts.size() < 4)
+                throw std::runtime_error("[kml] Incomplete polygon boundary");
+            out.tracks.push_back(std::move(boundary));
+        }
+    }
+
     for (const tinyxml2::XMLElement* gxTrack : gxTracks) {
         out.tracks.push_back(ParseGxTrack(gxTrack, name, desc));
     }
@@ -657,14 +682,18 @@ static ConversionResult ParseKmlDocument(tinyxml2::XMLDocument& doc) {
     }
 
     if (result.waypoints.empty() && result.tracks.empty()) {
-        throw std::runtime_error("[kml] No supported Point, LineString, or gx:Track geometries found");
+        throw std::runtime_error("[kml] No supported Point, LineString, Polygon, or gx:Track geometries found");
     }
     return result;
 }
 
-static ConversionResult ReadKml(const std::string& inPath) {
+static ConversionResult ReadKml(const std::string& inPath, UINT codePage = CP_UTF8) {
     tinyxml2::XMLDocument doc;
-    const tinyxml2::XMLError rc = doc.LoadFile(inPath.c_str());
+    FILE* input = nullptr;
+    if (_wfopen_s(&input, WidenWindowsPath(inPath, codePage).c_str(), L"rb") != 0)
+        throw std::runtime_error("[kml] Cannot open input file");
+    const tinyxml2::XMLError rc = doc.LoadFile(input);
+    fclose(input);
     if (rc != tinyxml2::XML_SUCCESS) {
         std::ostringstream oss;
         oss << "[kml] XML parse/load error code=" << rc;
@@ -760,7 +789,7 @@ static std::string ExtractKmlFromKmz(const std::string& kmzPath, std::string& te
     if (!CreateDirectoryA(extractDir.c_str(), nullptr)) {
         throw std::runtime_error("[kmz] Could not create extraction target directory");
     }
-    if (!CopyFileA(kmzPath.c_str(), zipPath.c_str(), FALSE)) {
+    if (!CopyFileW(WidenWindowsPath(kmzPath, CP_UTF8).c_str(), WidenWindowsPath(zipPath).c_str(), FALSE)) {
         throw std::runtime_error("[kmz] Could not copy KMZ to temporary ZIP file");
     }
 
@@ -844,7 +873,7 @@ static ConversionResult ReadInput(const std::string& inPath) {
     std::string tempDir;
     try {
         const std::string kmlPath = ExtractKmlFromKmz(inPath, tempDir);
-        ConversionResult result = ReadKml(kmlPath);
+        ConversionResult result = ReadKml(kmlPath, CP_ACP);
         DeleteTree(tempDir);
         return result;
     }
@@ -924,7 +953,13 @@ static bool WriteGpx(const std::string& outPath, const ConversionResult& data) {
         gpx->InsertEndChild(trk);
     }
 
-    const tinyxml2::XMLError rc = doc.SaveFile(outPath.c_str());
+    FILE* output = nullptr;
+    if (_wfopen_s(&output, WidenWindowsPath(outPath, CP_UTF8).c_str(), L"wb") != 0) {
+        std::cerr << "[gpx] Cannot open output file\n";
+        return false;
+    }
+    const tinyxml2::XMLError rc = doc.SaveFile(output);
+    if (fclose(output) != 0) return false;
     if (rc != tinyxml2::XML_SUCCESS) {
         std::cerr << "[gpx] SaveFile error code=" << rc << "\n";
         return false;
@@ -959,7 +994,7 @@ static void ShowHelp(const char* exe) {
         "By default, KML altitude is preserved and missing elevations are fetched.\n"
         "With --force, fetched elevation overwrites KML elevation only when the fetch returns a value.\n\n"
         "Supported KML geometry:\n"
-        "  Placemark Point, LineString, gx:Track, and MultiGeometry containing supported shapes.\n"
+        "  Placemark Point, LineString, Polygon, gx:Track, and MultiGeometry containing supported shapes.\n"
         "  Point TimeStamp is copied to GPX waypoint time. gx:Track when/gx:coord pairs\n"
         "  are copied to GPX track point time/elevation, with speed derived when possible.\n\n"
         "Examples:\n"
@@ -968,7 +1003,7 @@ static void ShowHelp(const char* exe) {
         "  " << exe << " route.kml route.gpx\n";
 }
 
-static bool ParseArgs(int argc, char** argv, Args& a) {
+static bool ParseArgs(int argc, const std::vector<std::string>& argv, Args& a) {
     if (argc < 2) {
         a.showHelp = true;
         return false;
@@ -978,7 +1013,7 @@ static bool ParseArgs(int argc, char** argv, Args& a) {
         std::string s = argv[i];
 
         if (s == "--version" || s == "-v") {
-            std::cout << "kml2gpx 1.1\n";
+            std::cout << "kml2gpx 1.2\n";
             std::exit(0);
         }
         if (s == "-h" || s == "--help") {
@@ -1047,12 +1082,21 @@ static bool ParseArgs(int argc, char** argv, Args& a) {
     return true;
 }
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** wideArgs) {
+    std::vector<std::string> argv;
+    for (int i = 0; i < argc; ++i) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, wideArgs[i], -1, nullptr, 0, nullptr, nullptr);
+        if (!n) return 1;
+        std::string arg(n, 0);
+        WideCharToMultiByte(CP_UTF8, 0, wideArgs[i], -1, &arg[0], n, nullptr, nullptr);
+        arg.pop_back();
+        argv.push_back(std::move(arg));
+    }
     const auto t0 = std::chrono::steady_clock::now();
 
     Args args;
     if (!ParseArgs(argc, argv, args)) {
-        ShowHelp(argv[0]);
+        ShowHelp(argv[0].c_str());
         return args.showHelp ? 0 : 1;
     }
 
